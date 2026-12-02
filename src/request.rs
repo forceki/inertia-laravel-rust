@@ -28,7 +28,7 @@ impl Request {
             .path_and_query()
             .map_or_else(|| uri.path().to_owned(), |path| path.as_str().to_owned());
 
-        let scheme = header_str(&headers, &HeaderName::from_static("x-forwarded-proto"))
+        let scheme = forwarded_scheme(&headers)
             .or_else(|| uri.scheme_str())
             .unwrap_or("http");
         let host = header_str(&headers, &header::HOST)
@@ -151,6 +151,22 @@ fn header_str<'a>(headers: &'a HeaderMap, name: &HeaderName) -> Option<&'a str> 
     headers.get(name).and_then(|value| value.to_str().ok())
 }
 
+/// The client's scheme: the first `X-Forwarded-Proto` value, if it's `http` or `https`.
+fn forwarded_scheme(headers: &HeaderMap) -> Option<&'static str> {
+    let scheme = header_str(headers, &HeaderName::from_static("x-forwarded-proto"))?
+        .split(',')
+        .next()?
+        .trim();
+
+    if scheme.eq_ignore_ascii_case("https") {
+        Some("https")
+    } else if scheme.eq_ignore_ascii_case("http") {
+        Some("http")
+    } else {
+        None
+    }
+}
+
 /// Parse a comma-separated header into a list, or `None` when absent or empty.
 fn header_list(headers: &HeaderMap, name: &HeaderName) -> Option<Vec<String>> {
     let values: Vec<String> = header_str(headers, name)?
@@ -203,6 +219,23 @@ mod tests {
         assert!(!request.is_inertia());
         assert_eq!(request.partial_component(), None);
         assert_eq!(request.full_url(), "http://localhost/users?page=2");
+    }
+
+    #[test]
+    fn the_full_url_uses_the_first_forwarded_scheme() {
+        let request = request(&[("host", "example.com"), ("x-forwarded-proto", "HTTPS, http")]);
+
+        assert_eq!(request.full_url(), "https://example.com/users?page=2");
+    }
+
+    #[test]
+    fn the_full_url_ignores_a_forwarded_scheme_that_is_not_http() {
+        let request = request(&[
+            ("host", "example.com"),
+            ("x-forwarded-proto", "javascript:alert(1)//, https"),
+        ]);
+
+        assert_eq!(request.full_url(), "http://example.com/users?page=2");
     }
 
     #[test]
